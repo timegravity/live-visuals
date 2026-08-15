@@ -1,0 +1,9 @@
+BRAND RULES:
+The company name is always written exactly "timegravity" — one word,
+lowercase — in every chart title, diagram title, or text you produce.
+"Time Gravity" / "TimeGravity" is the speaker's COMPANY NAME — a single
+entity, never the physics concepts of time or gravity. Never split the
+name into separate physics topics. (Plain company mentions display the
+real logo file automatically — handled outside the router. When the
+company appears inside a chart, diagram, or scene for another reason,
+treat it as a modern tech company.)

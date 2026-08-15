@@ -1,0 +1,20 @@
+# secrets
+.env
+unsplash.key
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# models & outputs (downloaded/generated locally, never committed)
+models/
+*.mp4
+*.webm
+server.log
+
+# OS junk
+.DS_Store
+Thumbs.db
+*:Zone.Identifier

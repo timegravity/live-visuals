@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Live Visuals</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0b10; color: #eee;
+         font-family: system-ui, sans-serif; display: flex;
+         flex-direction: column; align-items: center; min-height: 100vh; }
+  h1 { font-size: 1.1rem; font-weight: 600; margin: 14px 0 8px; }
+  #stage { position: relative; width: min(92vw, 960px); aspect-ratio: 960/544;
+           background: #1a1a19; border-radius: 12px; overflow: hidden;
+           box-shadow: 0 8px 40px rgba(0,0,0,.6); }
+  .visual { position: absolute; inset: 0; width: 100%; height: 100%;
+            object-fit: contain; opacity: 0; transition: opacity .35s ease; }
+  .visual.showing { opacity: 1; }
+  .visual.showing.kenburns { animation: kb 14s ease-in-out infinite alternate; }
+  @keyframes kb { from { transform: scale(1); }
+                  to { transform: scale(1.07) translate(1.2%, -1%); } }
+  #subtitle { position: absolute; left: 0; right: 0; bottom: 0;
+              padding: 10px 16px 8px; background: rgba(0,0,0,.65);
+              font-size: 1.05rem; min-height: 1.4em; }
+  #dot { position: absolute; top: 12px; right: 12px; width: 14px; height: 14px;
+         border-radius: 50%; background: #3a3; transition: background .3s; }
+  #dot.generating { background: #fa0; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .4; } }
+  #brandmark { position: absolute; right: 14px; bottom: 46px; display: flex;
+               align-items: center; gap: 6px; opacity: .85; font-size: .78rem;
+               color: #c3c2b7; pointer-events: none; }
+  #brandmark img { height: 18px; }
+  #controls { display: flex; gap: 10px; margin: 14px; align-items: center; }
+  #engonly { display: flex; align-items: center; gap: 6px;
+             color: #c3c2b7; font-size: 0.95rem; user-select: none; }
+  button { padding: 10px 22px; font-size: 1rem; border: 0; border-radius: 8px;
+           background: #4a6cf7; color: #fff; cursor: pointer; }
+  button:disabled { background: #333; color: #777; cursor: default; }
+  #stop { background: #d24545; }
+  #download { background: #1baf7a; display: none; }
+  #log { font-size: .8rem; color: #888; margin: 4px; max-width: 90vw; }
+</style>
+</head>
+<body>
+<h1>🎙️ Live Visual Storytelling</h1>
+<div id="stage">
+  <img id="playerA" class="visual" alt="">
+  <img id="playerB" class="visual" alt="">
+  <video id="playerC" class="visual" autoplay loop muted playsinline></video>
+  <video id="playerD" class="visual" autoplay loop muted playsinline></video>
+  <div id="dot"></div>
+  <div id="brandmark">by <img src="/logo.png" alt="timegravity"></div>
+  <div id="subtitle">click Start, allow the microphone, then speak…</div>
+</div>
+<div id="controls">
+  <button id="start">Start listening</button>
+  <button id="mute" disabled>Mute</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="download">Download session video</button>
+  <label id="engonly"><input type="checkbox" id="englishOnly">
+    English only</label>
+</div>
+<div id="log"></div>
+<script>
+const logEl = document.getElementById('log');
+const sub = document.getElementById('subtitle');
+const dot = document.getElementById('dot');
+const startBtn = document.getElementById('start');
+const stopBtn = document.getElementById('stop');
+const muteBtn = document.getElementById('mute');
+let muted = false;
+muteBtn.onclick = () => {
+  muted = !muted;
+  // disable the track too so the session recording goes silent as well
+  if (micStream)
+    micStream.getAudioTracks().forEach(t => { t.enabled = !muted; });
+  muteBtn.textContent = muted ? 'Unmute' : 'Mute';
+  sub.textContent = muted ? 'muted — visuals hold, nothing is heard'
+                          : 'listening again…';
+};
+const dlBtn = document.getElementById('download');
+const engOnly = document.getElementById('englishOnly');
+function sendConfig() {
+  if (ws && ws.readyState === 1)
+    ws.send(JSON.stringify({type: 'config',
+                            english_only: engOnly.checked}));
+}
+engOnly.onchange = sendConfig;
+const imgs = [document.getElementById('playerA'),
+              document.getElementById('playerB')];
+const vids = [document.getElementById('playerC'),
+              document.getElementById('playerD')];
+let imgFront = 0, vidFront = 0, current = null;
+let ws = null, ctxAudio = null, micStream = null, proc = null;
+let recorder = null, chunks = [], drawTimer = null;
+const log = m => { logEl.textContent = m; console.log(m); };
+
+const logoImg = new Image();
+logoImg.src = '/logo.png';
+
+let zoomLevel = 1;
+function applyZoom() {
+  if (!current) return;
+  if (zoomLevel > 1) {
+    current.classList.remove('kenburns');
+    current.style.transition = 'transform 1.1s ease';
+    current.style.transformOrigin = 'center center';
+    current.style.transform = `scale(${zoomLevel})`;
+  } else {
+    current.style.transform = '';
+  }
+}
+
+function reveal(el, kind, isImg) {
+  zoomLevel = 1;                       // new visual resets the camera
+  el.style.transform = '';
+  el.classList.toggle('kenburns', isImg && kind === 'scene');
+  el.classList.add('showing');
+  if (current && current !== el) {
+    current.classList.remove('showing');
+    current.style.transform = '';
+  }
+  current = el;
+}
+
+function showVisual(b64, kind, fmt) {
+  if (fmt === 'mp4') {
+    const back = vids[1 - vidFront];
+    back.src = 'data:video/mp4;base64,' + b64;
+    back.addEventListener('canplay',
+      () => { reveal(back, kind, false); vidFront = 1 - vidFront; },
+      { once: true });
+  } else {
+    const back = imgs[1 - imgFront];
+    back.src = 'data:image/png;base64,' + b64;
+    back.addEventListener('load',
+      () => { reveal(back, kind, true); imgFront = 1 - imgFront; },
+      { once: true });
+  }
+}
+
+// ---- session recording: composite what's on stage + mic audio ----
+const rec = document.createElement('canvas');
+rec.width = 960; rec.height = 544;
+const rctx = rec.getContext('2d');
+
+function drawFrame() {
+  rctx.fillStyle = '#1a1a19';
+  rctx.fillRect(0, 0, rec.width, rec.height);
+  if (current) {
+    const iw = current.videoWidth || current.naturalWidth || 0;
+    const ih = current.videoHeight || current.naturalHeight || 0;
+    if (iw && ih) {
+      const s = Math.min(rec.width / iw, rec.height / ih);
+      const w = iw * s, h = ih * s;
+      try {
+        rctx.drawImage(current, (rec.width - w) / 2,
+                       (rec.height - h) / 2, w, h);
+      } catch (e) {}
+    }
+  }
+  // subtitle bar
+  const text = sub.textContent || '';
+  if (text) {
+    rctx.fillStyle = 'rgba(0,0,0,0.65)';
+    rctx.fillRect(0, rec.height - 44, rec.width, 44);
+    rctx.fillStyle = '#eee';
+    rctx.font = '19px system-ui, sans-serif';
+    rctx.textBaseline = 'middle';
+    let t = text;
+    while (t.length > 4 && rctx.measureText(t).width > rec.width - 32)
+      t = t.slice(0, -6) + '…';
+    rctx.fillText(t, 16, rec.height - 22);
+  }
+  // brand corner
+  if (logoImg.complete && logoImg.naturalWidth) {
+    const lh = 20, lw = logoImg.naturalWidth * lh / logoImg.naturalHeight;
+    rctx.globalAlpha = 0.85;
+    rctx.fillStyle = '#c3c2b7';
+    rctx.font = '13px system-ui, sans-serif';
+    rctx.textBaseline = 'middle';
+    const byW = rctx.measureText('by ').width;
+    rctx.fillText('by ', rec.width - lw - byW - 14, rec.height - 60);
+    rctx.drawImage(logoImg, rec.width - lw - 14, rec.height - 70, lw, lh);
+    rctx.globalAlpha = 1;
+  }
+}
+
+function startRecording() {
+  chunks = [];
+  drawTimer = setInterval(drawFrame, 33);
+  const stream = rec.captureStream(30);
+  micStream.getAudioTracks().forEach(t => stream.addTrack(t));
+  const mime = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus',
+                'video/webm'].find(m => MediaRecorder.isTypeSupported(m));
+  recorder = new MediaRecorder(stream, { mimeType: mime,
+                                         videoBitsPerSecond: 4_000_000 });
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  recorder.start(1000);
+}
+
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  dlBtn.style.display = 'none';
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'subtitle') sub.textContent = msg.text;
+    if (msg.type === 'status') dot.className = msg.value === 'generating' ? 'generating' : '';
+    if (msg.type === 'visual') {
+      showVisual(msg.b64, msg.kind, msg.fmt);
+      sub.textContent = msg.subtitle;
+      log(`${msg.kind} (${msg.fmt}) in ${msg.gen_seconds}s`);
+    }
+    if (msg.type === 'ready') log(`server stage ready: ${msg.stage}`);
+    if (msg.type === 'camera') {
+      if (msg.value === 'in') zoomLevel = Math.min(zoomLevel * 1.5, 5);
+      else if (msg.value === 'out') zoomLevel = Math.max(zoomLevel / 1.5, 1);
+      else zoomLevel = 1;
+      applyZoom();
+      log(`camera: ${msg.value} (x${zoomLevel.toFixed(1)})`);
+    }
+  };
+  ws.onclose = () => log('disconnected');
+  await new Promise(r => ws.onopen = r);
+  sendConfig();
+
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+  });
+  ctxAudio = new AudioContext();
+  // Chrome can start a context suspended when created after awaits —
+  // a suspended context sends no audio frames at all
+  if (ctxAudio.state === 'suspended') await ctxAudio.resume();
+  const srcNode = ctxAudio.createMediaStreamSource(micStream);
+  proc = ctxAudio.createScriptProcessor(4096, 1, 1);
+  const ratio = ctxAudio.sampleRate / 16000;
+  srcNode.connect(proc);
+  proc.connect(ctxAudio.destination);
+  let chunkCount = 0, levelAcc = 0;
+  proc.onaudioprocess = ev => {
+    if (muted || !ws || ws.readyState !== 1) return;
+    const inp = ev.inputBuffer.getChannelData(0);
+    let s = 0;
+    for (let i = 0; i < inp.length; i += 16) s += inp[i] * inp[i];
+    levelAcc += Math.sqrt(s / (inp.length / 16));
+    if (++chunkCount % 60 === 0) {
+      log(`mic level ~${(levelAcc / 60).toFixed(4)} (0 means silent input)`);
+      levelAcc = 0;
+    }
+    const out = new Int16Array(Math.floor(inp.length / ratio));
+    for (let i = 0; i < out.length; i++) {
+      const v = inp[Math.floor(i * ratio)];
+      out[i] = Math.max(-1, Math.min(1, v)) * 32767;
+    }
+    ws.send(out.buffer);
+  };
+  startRecording();
+  stopBtn.disabled = false;
+  muted = false;
+  muteBtn.textContent = 'Mute';
+  muteBtn.disabled = false;
+  log(`listening + recording (mic at ${ctxAudio.sampleRate}Hz)`);
+};
+
+stopBtn.onclick = () => {
+  stopBtn.disabled = true;
+  muteBtn.disabled = true;
+  if (proc) proc.disconnect();
+  if (ws) ws.close();
+  const releaseAudio = () => {
+    if (micStream) micStream.getTracks().forEach(t => t.stop());
+    if (ctxAudio && ctxAudio.state !== 'closed') ctxAudio.close();
+  };
+  if (recorder && recorder.state !== 'inactive') {
+    recorder.onstop = () => {
+      clearInterval(drawTimer);
+      releaseAudio();
+      const blob = new Blob(chunks, { type: recorder.mimeType });
+      dlBtn.style.display = 'inline-block';
+      dlBtn.onclick = async () => {
+        dlBtn.disabled = true;
+        dlBtn.textContent = 'Converting to MP4…';
+        try {
+          const resp = await fetch('/convert', { method: 'POST', body: blob });
+          if (!resp.ok) throw new Error('convert failed');
+          const mp4 = await resp.blob();
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(mp4);
+          a.download = 'timegravity-session.mp4';
+          a.click();
+        } catch (e) {  // fall back to raw webm
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = 'timegravity-session.webm';
+          a.click();
+        }
+        dlBtn.textContent = 'Download session video';
+        dlBtn.disabled = false;
+      };
+      log(`session recorded (${(blob.size / 1048576).toFixed(1)} MB) — ready to download as MP4`);
+    };
+    recorder.stop();
+  } else {
+    releaseAudio();
+  }
+  startBtn.disabled = false;
+  sub.textContent = 'stopped — download your session or start again';
+};
+</script>
+</body>
+</html>
