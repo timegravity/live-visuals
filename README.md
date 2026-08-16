@@ -38,7 +38,7 @@ Requirements: Linux (WSL2 works), Python 3.12, an NVIDIA GPU
 ~100GB free disk for models, and a Chromium-based browser for the mic.
 
 ```bash
-git clone <your-repo-url> live-visuals
+git clone https://github.com/timegravity/live-visuals.git live-visuals
 cd live-visuals
 python3 -m venv .venv
 .venv/bin/pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
