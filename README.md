@@ -73,6 +73,17 @@ browser mic (16kHz PCM over WebSocket)
   → PNG/MP4 pushed to the page over the same WebSocket
 ```
 
+## Swapping the speech engine
+
+STT is one function boundary: audio chunks in, timed text out
+(see `asr.py` / the transcribe step in the pipeline). The default
+is faster-whisper large-v3 running locally. To wire a different
+engine (an API-based one like Grok Voice, or any other STT):
+implement the same interface — accept 16kHz PCM chunks, return
+incremental transcripts — and point the pipeline at it. The rest
+of the stack (routing, rendering, truth rules) is unchanged.
+PRs wiring alternative engines are welcome.
+
 New sentences preempt in-flight animations, so the display always chases
 what you said last.
 
